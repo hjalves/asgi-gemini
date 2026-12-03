@@ -31,6 +31,9 @@ run(app, port=1965, hostname="example.com", certfile="cert.pem", keyfile="key.pe
   default reactor gets installed first and startup fails with an error.
 - Self-signed client certificates are accepted; the DER bytes are in
   `scope["client_cert"]`. Deciding whether to trust them is up to the app.
+- To run the server outside the main thread (for example under Django's
+  auto-reloader), call `run(app, install_signal_handlers=False)`; Python only
+  allows signal handlers in the main thread.
 - A client disconnect does not cancel the app: `receive()` returns
   `gemini.disconnect` and `send()` raises `asgi_gemini.ClientDisconnected`
   (an `OSError`).

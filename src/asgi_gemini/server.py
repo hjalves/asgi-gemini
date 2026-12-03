@@ -335,19 +335,34 @@ class Lifespan:
         try:
             await self.app(scope, self._queue.get, self._send)
         except Exception:
+            if self._events["startup"].done():
+                self.log(traceback.format_exc())
+            else:
+                self._startup_not_completed(traceback.format_exc())
+        else:
             if not self._events["startup"].done():
-                if self.mode == "on":
-                    self.log(traceback.format_exc())
-                    self._resolve("startup", {"type": "lifespan.startup.failed"})
-                else:
-                    self.log("ASGI lifespan not supported by the application")
-                    self._supported = False
-                    self._resolve("startup", {"type": "unsupported"})
-                return
-            self.log(traceback.format_exc())
+                self._startup_not_completed(
+                    "ASGI application returned without completing lifespan startup"
+                )
         finally:
             for name in self._events:
                 self._resolve(name, {"type": f"lifespan.{name}.failed"})
+
+    def _startup_not_completed(self, detail: str) -> None:
+        """The app raised or returned before finishing lifespan startup."""
+        if self.mode == "on":
+            self.log(detail)
+            self._resolve(
+                "startup",
+                {
+                    "type": "lifespan.startup.failed",
+                    "message": "the application does not support lifespan",
+                },
+            )
+        else:
+            self.log("ASGI lifespan not supported by the application")
+            self._supported = False
+            self._resolve("startup", {"type": "unsupported"})
 
     async def _send(self, message: Message) -> None:
         kind = message["type"]
@@ -396,7 +411,14 @@ class ASGIGeminiServer(GeminiServer):
             return
         self.initialize()
 
-    def run(self) -> None:
+    def run(self, install_signal_handlers: bool = True) -> None:
+        """Start the server and block until the reactor stops.
+
+        Pass install_signal_handlers=False to run outside the main thread
+        (e.g. under Django's auto-reloader). Python only allows signal
+        handlers in the main thread, so the caller then has to stop the server
+        itself, with reactor.callFromThread(reactor.stop) or by exiting.
+        """
         self.log_message(f"Server hostname is {self.hostname}")
         if self.use_tls:
             self.log_message(f"TLS certificate file: {self.certfile}")
@@ -414,14 +436,14 @@ class ASGIGeminiServer(GeminiServer):
 
         # Twisted's own signal handling on the asyncio reactor calls stop()
         # twice on SIGTERM and logs ReactorNotRunning, so handle signals here.
-        install_handlers = True
-        try:
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                self.loop.add_signal_handler(sig, self._stop_once)
-            install_handlers = False
-        except (NotImplementedError, RuntimeError):
-            pass  # e.g. Windows: fall back to Twisted's handlers
-        self.reactor.run(installSignalHandlers=install_handlers)
+        twisted_handlers = False
+        if install_signal_handlers:
+            try:
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    self.loop.add_signal_handler(sig, self._stop_once)
+            except (NotImplementedError, RuntimeError):
+                twisted_handlers = True  # e.g. Windows: use Twisted's handlers
+        self.reactor.run(installSignalHandlers=twisted_handlers)
 
     def _stop_once(self) -> None:
         if self.reactor.running and not self._stopping:
@@ -430,11 +452,14 @@ class ASGIGeminiServer(GeminiServer):
             self.reactor.stop()
 
 
-def run(app: ASGIApp, **kwargs: typing.Any) -> None:
+def run(
+    app: ASGIApp, *, install_signal_handlers: bool = True, **kwargs: typing.Any
+) -> None:
     """Serve an ASGI application over Gemini until interrupted.
 
     Keyword arguments are passed to ASGIGeminiServer: host, port, hostname,
     certfile, keyfile, cafile, capath, proxy_protocol, use_tls, root_path and
-    lifespan.
+    lifespan. Pass install_signal_handlers=False when calling from a thread
+    other than the main one; see ASGIGeminiServer.run.
     """
-    ASGIGeminiServer(app, **kwargs).run()
+    ASGIGeminiServer(app, **kwargs).run(install_signal_handlers=install_signal_handlers)

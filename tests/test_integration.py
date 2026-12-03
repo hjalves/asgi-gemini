@@ -158,3 +158,21 @@ def test_server_survives_abrupt_disconnect(server):
             tls.sendall(b"gemini://localhost/big\r\n")
             tls.recv(10)
     assert request(server, "gemini://localhost/stream")[0] == "20 text/plain"
+
+
+def test_server_runs_outside_main_thread():
+    port = free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "tests/threaded_server.py", str(port)],
+        cwd=ROOT, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        for line in proc.stderr:
+            if "Listening on" in line:
+                break
+        else:
+            pytest.fail("threaded server did not start")
+        assert request(port, "gemini://localhost/") == ("20 text/plain", b"from a thread")
+    finally:
+        proc.kill()
+        proc.wait(10)

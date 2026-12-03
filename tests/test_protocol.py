@@ -292,3 +292,22 @@ async def test_lifespan_startup_failed():
     lifespan = Lifespan(app, "auto", lambda m: None)
     with pytest.raises(LifespanError, match="no db"):
         await lifespan.startup()
+
+
+async def test_lifespan_auto_tolerates_app_returning_early():
+    async def app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            return
+
+    lifespan = Lifespan(app, "auto", lambda m: None)
+    await lifespan.startup()
+    await lifespan.shutdown()
+
+
+async def test_lifespan_on_rejects_app_returning_early():
+    async def app(scope, receive, send):
+        return
+
+    lifespan = Lifespan(app, "on", lambda m: None)
+    with pytest.raises(LifespanError, match="does not support lifespan"):
+        await lifespan.startup()
