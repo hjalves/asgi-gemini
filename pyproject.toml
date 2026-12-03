@@ -1,0 +1,28 @@
+[project]
+name = "asgi-gemini"
+version = "0.1.0"
+description = "ASGI server for the Gemini protocol, built on Jetforce"
+authors = [
+    { name = "Humberto Alves", email = "hjalves@live.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "jetforce>=1.0.0",
+]
+
+[project.scripts]
+asgi-gemini = "asgi_gemini.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
