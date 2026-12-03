@@ -1,54 +1,82 @@
 # Gemini ASGI Message Format
 
+Version: 1.0 (draft)
+
 This document describes the ASGI message format for the Gemini protocol. See the ASGI specification for more general information on ASGI.
 
 => https://asgi.readthedocs.io/en/latest/specs/main.html ASGI Specification
+=> https://geminiprotocol.net/docs/protocol-specification.gmi Gemini Protocol Specification
+
+Gemini requests carry no body, so this spec defines no request event. Applications receive all request information in the connection scope.
+
+The ASGI Lifespan protocol applies unchanged to Gemini servers and applications.
+
+=> https://asgi.readthedocs.io/en/latest/specs/lifespan.html ASGI Lifespan Specification
+
+Titan (uploads over a Gemini-like protocol) is out of scope for this document.
 
 ## Gemini Connection Scope
 
-Gemini connections have a single-request connection scope. This means that your application will be called at the start of the request, and will last until the end of that specific request.
-If you hold a response open for long-polling or similar, the connection scope will persist until the response closes from either the client or server side.
+Gemini connections have a single-request connection scope. Your application is called when the request arrives, and the scope lasts until that request's response is complete.
+A response may be streamed over a long period (for example, a slowly generated document). The connection scope persists until the response is complete or either side closes the connection.
 
-The connection scope information passed in `scope` contains:
+The connection scope information passed in scope contains:
 
-* `type` (*str*) -- `"gemini"`
-* `url` (*str*) -- The full URL of the request (e.g. `gemini://example.com/foo?bar=baz`)
-* `scheme` (*str*) -- The URL scheme (e.g. `gemini`)
-* `netloc` (*str*) -- The network location portion of the URL (e.g. `example.com:1965`)
-* `path` (*str*) -- The path portion of the URL (e.g. `/foo`)
-* `query` (*str*) -- The query string portion of the URL (e.g. `bar=baz`)
-* `root_path` (*str*) -- The root path this application is mounted at
-* `client` (*Iterable[str, int]*) -- The client address and port
-* `server` (*Iterable[str, int]*) -- The server address and port
+* type (str): "gemini"
+* asgi["version"] (str): Version of the ASGI spec, "3.0"
+* asgi["spec_version"] (str): Version of this Gemini ASGI spec, "1.0"
+* url (str): The absolute URL exactly as received on the request line, decoded from UTF-8 (e.g. "gemini://example.com/foo?bar%20baz"). This is the authoritative value; the keys below are derived from it.
+* scheme (str): The URL scheme (e.g. "gemini")
+* netloc (str): The network location portion of the URL, as it appears in url (e.g. "example.com" or "example.com:1965")
+* path (str): The path portion of the URL, percent-decoded, including root_path (e.g. "/foo")
+* raw_path (bytes): The path portion of the URL exactly as received, without percent-decoding (e.g. b"/foo")
+* query (str): The query portion of the URL without the leading "?", still percent-encoded (e.g. "bar%20baz"). Empty string if there is no query. Applications reading user input sent after a status 10 or 11 response should percent-decode this value (e.g. with urllib.parse.unquote).
+* root_path (str): The root path this application is mounted at. path includes this prefix; applications strip it to find their own route. Optional; if missing, defaults to "".
+* client (Iterable[str, int]): A two-item iterable of [host, port], where host is the remote client's IPv4 or IPv6 address and port is the remote port. Optional; if missing, defaults to None.
+* server (Iterable[str, Optional[int]]): Either a two-item iterable of [host, port], where host is the listening address and port is the listening port, or [path, None] for a Unix socket. Optional; if missing, defaults to None.
+* server_name (Optional[str]): The hostname the client sent via TLS SNI. Optional; if missing or not sent, defaults to None.
+* client_cert (Optional[bytes]): The client's TLS certificate in DER encoding, if the client presented one. Optional; if missing or not presented, defaults to None. Servers must not reject a request because the certificate is self-signed or untrusted; deciding whether to accept it (status 61 or 62) is the application's job.
+* state (Optional[dict[str, Any]]): A copy of the namespace passed into the lifespan corresponding to this request. Optional; if missing, the server does not support this feature.
+* extensions (Optional[dict[str, dict]]): Extensions supported by the server, as described in the ASGI specification. Optional.
 
-## Response Start - `send` event
+## Response Start - send event
 
-Sent by the application to start sending a response to the client. Needs to be followed by at least one response content message.
+Sent by the application to start sending a response to the client.
 
-Keys:
-
-* `type` (*str*) -- `"gemini.response.start"`
-* `status` (*int*) -- The status code of the response (range 10-69)
-* `header` (*str*) -- The response meta-information (e.g. `text/gemini`)
-
-## Response Body - `send` event
-
-Continues sending a response to the client. Protocol servers must flush any data passed to them into the send buffer before returning from a send call. If more_body is set to False, and the server is not expecting Response Trailers this will complete the response.
-
-Keys:
-
-* `type` (*str*) -- `"gemini.response.body"`
-* `body` (*bytes*) -- The response content
-* `more_body` (*bool*) -- Whether there is more response content to follow. If False, the response is complete.
-
-## Disconnected Client - `send` exception
-
-If the client disconnects before the response is complete, the server should raise a server-specific subclass of `OSError`.
-
-## Disconnect - `receive` event
-
-Sent by the server when the client disconnects.
+For success statuses (20-29), it must be followed by at least one Response Body message.
+For all other statuses, this message completes the response: the server sends the response line and closes the connection, and the application must not send any Response Body message. If it does, the server must raise an exception.
 
 Keys:
 
-* `type` (*str*) -- `"gemini.disconnect"`
+* type (str): "gemini.response.start"
+* status (int): The two-digit status code of the response (10-69)
+* meta (str): The response meta-information. Its meaning depends on the status: a MIME type for 2x (e.g. "text/gemini; charset=utf-8"), a prompt for 1x, a URL for 3x, or an error message for 4x-6x. It must not contain CR or LF characters, and its UTF-8 encoding must not exceed 1024 bytes. If either rule is broken, the server must raise an exception from send and must not send anything to the client.
+
+## Response Body - send event
+
+Continues sending a response to the client. Only valid after a Response Start with a 2x status. Protocol servers must flush any data passed to them into the send buffer before returning from a send call. If more_body is False, this completes the response.
+
+Keys:
+
+* type (str): "gemini.response.body"
+* body (bytes): The response content. Optional; if missing, defaults to b"".
+* more_body (bool): Whether there is more response content to follow. If False, the response is complete and the server closes the connection. Optional; if missing, defaults to False.
+
+Calling send after the response is complete is an error; the server must raise an exception.
+
+## Disconnected Client - send exception
+
+If the client disconnects before the response is complete, the server should raise a server-specific subclass of OSError from send.
+
+## Disconnect - receive event
+
+Sent by the server when the client disconnects, or when the response is complete and the connection is closed. This is the only event applications receive from receive; a call to receive blocks until it happens.
+
+Keys:
+
+* type (str): "gemini.disconnect"
+
+## Error Handling
+
+If the application raises an exception, or returns without sending a Response Start, before the response has started, the server should send a "42" (CGI error) response with a short, generic meta message, and log the error.
+If the application raises an exception, or returns without completing the response, after a 2x Response Start was sent, the server should close the connection. Gemini has no way to signal an error at that point.
